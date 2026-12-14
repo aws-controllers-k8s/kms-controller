@@ -222,6 +222,28 @@ class TestKey:
         _, deleted = k8s.delete_custom_resource(ref, DELETE_WAIT_PERIODS, DELETE_WAIT_PERIOD_LENGTH_SECONDS)
         assert deleted
 
+    def test_delete_key_already_pending_deletion(self, kms_client, simple_key):
+        (ref, cr) = simple_key
+        key_id = cr['status']['keyID']
+
+        kms_client.schedule_key_deletion(KeyId=key_id, PendingWindowInDays=7)
+
+        k8s.patch_custom_resource(ref, {"spec": {"tags": [{"tagKey": "pending", "tagValue": "deletion"}]}})
+        time.sleep(MODIFY_WAIT_AFTER_SECONDS)
+
+        cr = k8s.get_resource(ref)
+        synced = next(c for c in cr['status']['conditions'] if c['type'] == 'ACK.ResourceSynced')
+        assert synced['status'] != 'True'
+        assert 'PendingDeletion' in synced.get('reason', '')
+        aws_tags = kms_client.list_resource_tags(KeyId=key_id)['Tags']
+        assert {'TagKey': 'pending', 'TagValue': 'deletion'} not in aws_tags
+
+        _, deleted = k8s.delete_custom_resource(ref, DELETE_WAIT_PERIODS, DELETE_WAIT_PERIOD_LENGTH_SECONDS)
+        assert deleted
+
+        key = kms_client.describe_key(KeyId=key_id)
+        self._assert_key_deleted(key, 7)
+
     def test_update_key_policy(self, kms_client, key_with_policy):
         (ref, cr, input_policy) = key_with_policy
 

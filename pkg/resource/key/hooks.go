@@ -15,11 +15,15 @@ package key
 
 import (
 	"context"
+	"fmt"
 	"strconv"
+	"time"
 
 	ackcompare "github.com/aws-controllers-k8s/runtime/pkg/compare"
+	ackrequeue "github.com/aws-controllers-k8s/runtime/pkg/requeue"
 	ackrtlog "github.com/aws-controllers-k8s/runtime/pkg/runtime/log"
 	svcsdk "github.com/aws/aws-sdk-go-v2/service/kms"
+	svcsdktypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	svcapitypes "github.com/aws-controllers-k8s/kms-controller/apis/v1alpha1"
@@ -48,6 +52,17 @@ func GetDeletePendingWindowInDays(
 	return int64(pendingWindowInt)
 }
 
+func keyIsPendingDeletion(r *resource) bool {
+	if r.ko.Status.KeyState == nil {
+		return false
+	}
+	switch svcsdktypes.KeyState(*r.ko.Status.KeyState) {
+	case svcsdktypes.KeyStatePendingDeletion, svcsdktypes.KeyStatePendingReplicaDeletion:
+		return true
+	}
+	return false
+}
+
 // customUpdate is the implementation of update operation for KMS Key resource.
 // This operation will return a Terminal error if the update is not for 'Policy'
 // , 'Tags' or 'BypassPolicyLockoutSafetyCheck' because KMS Key only supports
@@ -63,6 +78,12 @@ func (rm *resourceManager) customUpdate(
 	defer func() {
 		exit(err)
 	}()
+	if keyIsPendingDeletion(latest) {
+		return nil, ackrequeue.NeededAfter(
+			fmt.Errorf("key is in %s state; cancel the key deletion in KMS or delete the resource", *latest.ko.Status.KeyState),
+			30*time.Second,
+		)
+	}
 	updatedRes := rm.concreteResource(desired.DeepCopy())
 	updatedRes.SetStatus(latest)
 
